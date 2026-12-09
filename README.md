@@ -2,23 +2,24 @@
 
 This repo has our replication of Apple's **KV Policy (KVP)**, from "learned KV-cache eviction with per-head RL agents" ([paper, arXiv 2602.10238](https://arxiv.org/abs/2602.10238), [code](https://github.com/apple/ml-learning-to-evict)). We ran it on **Qwen2.5-7B-Instruct** with **RULER-4K**, using a single GPU on USC CARC.
 
-It is the starting point for our own project. In that project, an RL policy decides **how much KV-cache memory each attention head gets and at what precision**, for each input.
+It is the starting point for our own project: an RL allocator that splits a fixed KV-cache budget across the 112 KV heads, on top of the frozen KVP rankers. 
 
-Apple's code is **not** copied here. This repo holds only what we added on top of it: scripts, Slurm jobs, a one-line patch, results and notes.
-
----
-
-## TL;DR
+## TL;DR 
 
 | | |
 |---|---|
-| Pipeline reproduced on 1 GPU | ✅ Traces → 112 per-head RL agents → RULER eval, end to end |
-| Full-cache RULER-4K score | **92.8** (260 held-out examples) |
-| Our KVP agents vs Random | ✅ Better at every budget |
-| Our KVP agents vs StreamingLLM | ❌ Worse at every budget (Apple reports KVP > StreamingLLM) |
-| Why | Agents are **under-trained**. We trained at **batch 16**, Apple at **batch 128** |
-| Proof | Retraining 2 heads at batch 128: reward **−26.75 → −6.77** and **−8.81 → −4.06** (−1 = perfect) |
-| Decision | We do not retrain all 112 agents at batch 128 (~756 GPU-hours). The allocation project uses SnapKV / StreamingLLM as the per-head token ranker instead |
+| KVP replication | 112 per-head agents retrained at batch 128 on 845 RULER-4K traces (~8% of Apple's data). **Statistically tied with SnapKV** on RULER-4K at 10/25/50% (43.9/64.6/78.2 vs 48.2/64.4/77.9), see §11 |
+| Our project | RL allocator (RLOO) that calibrates each head's KVP scores and keeps the global top-B, so each of the 112 heads gets its own token budget. Token eviction only; we did not allocate precision |
+| Head split dominates | At 5% memory, RULER-4K goes from 28.3 (KVP's uniform split) to ~70 (69.3 static, 72.0 RL). LongBench at 10%: 93–95% of full cache vs 70% for uniform |
+| Importance weights matter | Head weights profiled with the deployed KVP ranker beat SnapKV-profiled weights (significant in 3 of 8 settings for static, 5 of 8 for RL) |
+| RL vs static | With matched weights, RL with shared parameters ties the static planner in 7 of 8 settings |
+| Input conditioning | Beats static only at the 4K training length (+4.6* / +2.2*); not at 8K/16K or on LongBench. Shuffle and leave-one-task-out tests show it mainly learns task identity |
+| Overhead | 0.36–0.42 ms per prompt, ~0.06% of prefill |
+| Full confidence intervals | `results/walloc/final_ci.txt` |
+
+Sections 5–7 below are the original replication notes (batch-16 agents, which were under-trained) and our first project plan. 
+
+*Original batch-16 replication plot (superseded by §11):*
 
 ![RULER-4K accuracy vs cache budget](results/ruler4k_accuracy.png)
 
